@@ -1,0 +1,81 @@
+{
+  "images": 250,
+  "readable": 248,
+  "labels": {
+    "label_set_a": {
+      "forest_training_accuracy": 0.9715447154471545,
+      "logistic": {
+        "model": "logistic",
+        "n": 246,
+        "balanced_accuracy": 0.3214716168268081,
+        "chance": 0.25,
+        "null_95": 0.28986485458479994,
+        "p_value": 0.004975124378109453,
+        "signal": true
+      },
+      "forest": {
+        "model": "forest",
+        "n": 246,
+        "balanced_accuracy": 0.28779694804284967,
+        "chance": 0.25,
+        "null_95": 0.304484329422854,
+        "p_value": 0.12935323383084577,
+        "signal": false
+      },
+      "logistic_no_ink": {
+        "model": "logistic",
+        "n": 246,
+        "balanced_accuracy": 0.25888300123272795,
+        "chance": 0.25,
+        "null_95": 0.2891997015835813,
+        "p_value": 0.36318407960199006,
+        "signal": false
+      }
+    },
+    "label_set_b": {
+      "forest_training_accuracy": 0.9838709677419355,
+      "logistic": {
+        "model": "logistic",
+        "n": 248,
+        "balanced_accuracy": 0.2760805860805861,
+        "chance": 0.25,
+        "null_95": 0.2971999389499389,
+        "p_value": 0.1890547263681592,
+        "signal": false
+      },
+      "forest": {
+        "model": "forest",
+        "n": 248,
+        "balanced_accuracy": 0.2823137973137973,
+        "chance": 0.25,
+        "null_95": 0.29890170940170935,
+        "p_value": 0.19900497512437812,
+        "signal": false
+      },
+      "logistic_no_ink": {
+        "model": "logistic",
+        "n": 248,
+        "balanced_accuracy": 0.2797476597476598,
+        "chance": 0.25,
+        "null_95": 0.3005251322751322,
+        "p_value": 0.17412935323383086,
+        "signal": false
+      }
+    }
+  },
+  "agreement": {
+    "n": 248,
+    "raw": 0.22580645161290322,
+    "kappa": -0.03152011438227076
+  },
+  "positive_control": {
+    "model": "logistic",
+    "n": 246,
+    "balanced_accuracy": 0.6788617886178862,
+    "chance": 0.5,
+    "null_95": 0.5517615176151761,
+    "p_value": 0.004975124378109453,
+    "signal": true,
+    "shear_deg": 8.0
+  }
+}

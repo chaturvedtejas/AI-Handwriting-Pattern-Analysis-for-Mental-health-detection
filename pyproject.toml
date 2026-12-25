@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "handwriting-pattern-analysis"
+version = "1.0.0"
+description = "Measure handwriting, score DASS-21, and test honestly whether one predicts the other"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pandas>=2.1", "scikit-learn>=1.4", "pillow>=10.1"]
+
+[project.optional-dependencies]
+app = ["streamlit>=1.51"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+hpa = "hpa.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
