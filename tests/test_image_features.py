@@ -2,10 +2,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from hpa.experiments import shear
-from hpa.image_features import FEATURES, UnreadableImage, analyse, load_gray, overlay
+from hpa.image_features import (
+    FEATURES,
+    UnreadableImage,
+    analyse,
+    find_problems,
+    load_gray,
+    overlay,
+)
 
 SAMPLE = Path(__file__).parents[1] / "data" / "sample.png"
 
@@ -94,3 +101,61 @@ def test_transparent_background_counts_as_paper():
 
 def test_overlay_is_an_image(base):
     assert overlay(base).size[0] > 100
+
+
+def test_a_sideways_page_is_turned_and_measures_the_same(page, base):
+    result = analyse(np.rot90(page, -1))
+    assert result.turn == 90 and base.turn == 0
+    assert any("sideways" in w for w in result.warnings)
+    for name in ("slant_deg", "line_spacing", "size_cv"):
+        assert result.features[name] == pytest.approx(base.features[name], rel=0.02, abs=0.3)
+
+
+def test_a_half_turn_changes_almost_nothing(page, base):
+    """This is why an upside-down page does not have to be detected."""
+    turned = analyse(page, turn=180).features
+    for name in ("slant_deg", "line_spacing", "size_cv", "word_gap", "stroke_width"):
+        assert turned[name] == pytest.approx(base.features[name], rel=0.05, abs=0.3)
+
+
+def test_dark_background_and_binding_are_not_writing(page, base):
+    """A page on a dark patterned table, with a spiral binding down one side."""
+    rng = np.random.default_rng(0)
+    rows, cols = page.shape
+    scene = np.clip(rng.normal(0.18, 0.05, (rows + 200, cols + 200)), 0, 1).astype(np.float32)
+    scene[100 : 100 + rows, 100 : 100 + cols] = page
+    for y in range(130, 80 + rows, 45):
+        scene[y : y + 22, 108:130] = 0.05
+    result = analyse(scene)
+    assert not result.problems
+    assert len(result.lines) == len(base.lines)
+    assert result.features["slant_deg"] == pytest.approx(base.features["slant_deg"], abs=1.5)
+
+
+@pytest.mark.parametrize("angle", [-15, 0, 15])
+def test_slant_is_right_in_absolute_terms(angle):
+    """Pillow's own font is upright, so the shear applied is the true slant."""
+    image = Image.new("L", (1100, 420), 235)
+    draw = ImageDraw.Draw(image)
+    for i, text in enumerate(("the quick brown fox jumps", "over the lazy dog and hides")):
+        draw.text((60, 60 + 130 * i), text, fill=30, font=ImageFont.load_default(64))
+    leaned = shear(np.asarray(image, np.float32) / 255, angle)
+    assert analyse(leaned, 0).features["slant_deg"] == pytest.approx(angle, abs=1.5)
+
+
+def test_quality_check_flags_implausible_results(base):
+    lines = [(0, 20), (40, 60), (80, 100)]
+    assert find_problems(base.features, lines) == []
+    assert find_problems(base.features, lines[:1])
+    assert find_problems(base.features, [*lines, (400, 420)])
+    for name, bad in {"line_spacing": 40, "baseline_wobble": 5, "word_gap": 45}.items():
+        assert len(find_problems(base.features | {name: bad}, lines)) == 1
+
+
+def test_measuring_twice_gives_the_same_answer(page, base):
+    assert analyse(page).features == base.features
+
+
+def test_tiny_images_are_refused():
+    with pytest.raises(UnreadableImage, match="too small"):
+        analyse(np.ones((40, 40), np.float32))

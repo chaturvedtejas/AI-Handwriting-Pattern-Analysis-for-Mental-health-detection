@@ -14,12 +14,13 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from scipy import ndimage as ndi
 
 MAX_SIDE = 1600
+MIN_SIDE = 100
 MIN_COMPONENTS = 15
 
 FEATURES: dict[str, str] = {
     "slant_deg": "Letter slant in degrees; positive leans right",
     "slant_sd_deg": "How much slant changes from line to line",
-    "size_cv": "Variation in letter height",
+    "size_cv": "Variation in the height of letters and joined letters",
     "line_spacing": "Distance between lines, in letter heights",
     "baseline_wobble": "How far letters stray from the line, in letter heights",
     "line_tilt_deg": "Tilt of the writing on the page; positive climbs",
@@ -45,6 +46,8 @@ class Analysis:
     letter_height: float
     n_components: int
     warnings: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    turn: int = 0
 
 
 def load_gray(source) -> np.ndarray:
@@ -79,14 +82,14 @@ def otsu(values: np.ndarray) -> float:
     return float(centers[np.nanargmax(np.where(np.isfinite(between), between, -1))])
 
 
-def ink_contrast(gray: np.ndarray) -> np.ndarray:
-    """Darkness relative to the local paper colour, which cancels shadows."""
+def paper_and_contrast(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Local paper brightness, and darkness relative to it, which cancels shadows."""
     small = gray[::4, ::4]
     paper = ndi.percentile_filter(small, 80, size=15)
     paper = ndi.gaussian_filter(paper, 6)
     zoom = (gray.shape[0] / paper.shape[0], gray.shape[1] / paper.shape[1])
     paper = ndi.zoom(paper, zoom, order=1)[: gray.shape[0], : gray.shape[1]]
-    return np.clip(1 - gray / np.maximum(paper, 0.05), 0, 1)
+    return paper, np.clip(1 - gray / np.maximum(paper, 0.05), 0, 1)
 
 
 def _remove_rules(mask: np.ndarray) -> np.ndarray:
@@ -102,22 +105,65 @@ def _remove_rules(mask: np.ndarray) -> np.ndarray:
     return ndi.binary_closing(out, np.ones((3, 1))) & (mask | ndi.binary_dilation(out))
 
 
-def segment_ink(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return (ink mask, contrast map) with ruling, specks and background removed."""
-    contrast = ndi.gaussian_filter(ink_contrast(gray), 0.7)
+def ink_threshold(contrast: np.ndarray) -> np.ndarray:
+    """Per-pixel ink threshold: half the strength of nearby ink, but above the paper grain.
+
+    One threshold for the whole page fails when a dark edge outshines faint writing.
+    """
+    step = 4
+    rows, cols = (n // step * step for n in contrast.shape)
+    tiles = contrast[:rows, :cols].reshape(rows // step, step, cols // step, step)
+    peak = tiles.max(axis=(1, 3))
+    nearby = ndi.gaussian_filter(ndi.percentile_filter(peak, 85, size=25), 6)
+    # Most of a page is blank, so the middle of the distribution describes the grain.
+    grain = np.percentile(contrast, 50) + 4 * np.percentile(contrast, 60)
+    level = np.maximum(0.5 * nearby, np.clip(grain, 0.04, 0.12))
+    zoom = (contrast.shape[0] / level.shape[0], contrast.shape[1] / level.shape[1])
+    return ndi.zoom(level, zoom, order=1)[: contrast.shape[0], : contrast.shape[1]]
+
+
+def _thresholds(contrast: np.ndarray) -> list:
+    """Ink thresholds to try, from the least to the most sensitive to faint writing."""
     candidates = contrast[contrast > 0.04]
     if candidates.size < 100:
         raise UnreadableImage("No ink found. Is the page blank or very faint?")
-    threshold = max(otsu(candidates), 0.07)
+    page = max(otsu(candidates), 0.07)
+    options = [page]
+    faint = candidates[candidates < page]
+    if faint.size >= 100:
+        options.append(max(otsu(faint), 0.05))
+    return [*options, ink_threshold(contrast)]
+
+
+def _contrast(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    if min(gray.shape) < MIN_SIDE:
+        raise UnreadableImage("The image is too small to measure.")
+    paper, contrast = paper_and_contrast(gray)
+    return paper, ndi.gaussian_filter(contrast, 0.7)
+
+
+def segment_ink(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return (ink mask, contrast map) with ruling, specks and background removed."""
+    paper, contrast = _contrast(gray)
+    problem = None
+    for threshold in _thresholds(contrast):
+        try:
+            return _clean(contrast > threshold, paper), contrast
+        except UnreadableImage as error:
+            problem = error
+    raise problem
+
+
+def is_sideways(paper: np.ndarray, contrast: np.ndarray) -> bool:
+    """Whether text lines run down the photo instead of across it."""
     try:
-        return _clean(contrast > threshold), contrast
+        mask = _clean(contrast > ink_threshold(contrast), paper)
     except UnreadableImage:
-        # A dark object can hide faint pencil from Otsu; look again below it.
-        faint = candidates[candidates < threshold]
-        return _clean(contrast > max(otsu(faint), 0.05)), contrast
+        return False
+    return sideways_ratio(mask) > 1.1
 
 
-def _clean(mask: np.ndarray) -> np.ndarray:
+def _clean(mask: np.ndarray, paper: np.ndarray) -> np.ndarray:
     """Keep letter-like components that belong to the main block of writing."""
     mask = _remove_rules(mask)
     labels, n = ndi.label(mask, np.ones((3, 3)))
@@ -137,6 +183,18 @@ def _clean(mask: np.ndarray) -> np.ndarray:
     typical = float(np.median(h[letters]))
     keep &= h < 6 * typical
     letters &= keep & (h > 0.5 * typical)
+
+    # Writing sits on paper. Curtains, bags and tables around the page are far darker.
+    row = np.array([(b[0].start + b[0].stop) // 2 for b in boxes])
+    col = np.array([(b[1].start + b[1].stop) // 2 for b in boxes])
+    behind = paper[row, col]
+    keep &= behind > 0.5 * np.percentile(behind[letters], 75)
+    # Spiral bindings and page edges are much thicker than pen strokes.
+    depth = ndi.maximum(ndi.distance_transform_edt(mask), labels, np.arange(1, n + 1))
+    keep &= depth <= 2.5 * np.median(depth[letters])
+    letters &= keep
+    if letters.sum() < MIN_COMPONENTS:
+        raise UnreadableImage("Too little handwriting to measure. Write at least two lines.")
     mask = np.concatenate(([False], keep))[labels]
 
     # Group nearby components, then keep groups holding a fair share of the letters.
@@ -144,8 +202,7 @@ def _clean(mask: np.ndarray) -> np.ndarray:
     coarse = mask[::step, ::step]
     size = 2 * (max(int(typical * 1.5), 3) // step) + 1
     blocks, k = ndi.label(ndi.maximum_filter(coarse, size=size))
-    cy = np.array([(b[0].start + b[0].stop) // 2 for b in boxes])[letters] // step
-    cx = np.array([(b[1].start + b[1].stop) // 2 for b in boxes])[letters] // step
+    cy, cx = row[letters] // step, col[letters] // step
     cy, cx = np.minimum(cy, blocks.shape[0] - 1), np.minimum(cx, blocks.shape[1] - 1)
     count = np.bincount(blocks[cy, cx], minlength=k + 1)
     count[0] = 0
@@ -214,6 +271,23 @@ def find_lines(mask: np.ndarray, letter_height: float) -> list[tuple[int, int]]:
     return lines
 
 
+def _main_lines(lines: list[tuple[int, int]], centres: np.ndarray) -> list[tuple[int, int]]:
+    """Drop lines far from the main text, such as a logo at the foot of the page."""
+    count = [int(((centres >= a) & (centres < b)).sum()) for a, b in lines]
+    lines = [line for line, n in zip(lines, count, strict=True) if n >= 2]
+    count = [n for n in count if n >= 2]
+    if len(lines) < 3:
+        return lines
+    middle = np.array([(a + b) / 2 for a, b in lines])
+    limit = 2.2 * np.median(np.diff(middle))
+    first = last = int(np.argmax(count))
+    while first > 0 and middle[first] - middle[first - 1] <= limit:
+        first -= 1
+    while last < len(lines) - 1 and middle[last + 1] - middle[last] <= limit:
+        last += 1
+    return lines[first : last + 1]
+
+
 def _cv(values) -> float:
     """Robust coefficient of variation (IQR based)."""
     values = np.asarray(values, float)
@@ -223,10 +297,103 @@ def _cv(values) -> float:
     return float((q3 - q1) / 1.349 / q2) if q2 else float("nan")
 
 
-def analyse(source) -> Analysis:
-    """Measure all features. Raises UnreadableImage when there is too little writing."""
+def _line_modulation(y: np.ndarray, x: np.ndarray, unit: float) -> float:
+    """How strongly points gather into rows, allowing for a tilted page."""
+    best = 0.0
+    for angle in np.arange(-12, 12.1, 2):
+        r = y + x * np.tan(np.radians(angle))
+        low, high = np.percentile(r, [2, 98])
+        r = r[(r >= low) & (r <= high)] - low
+        profile = np.bincount(r.astype(int)).astype(float)
+        profile = ndi.gaussian_filter1d(profile, 0.4 * unit)
+        best = max(best, float(profile.std() / profile.mean()))
+    return best
+
+
+def line_strengths(mask: np.ndarray) -> tuple[float, float]:
+    """How clearly the ink forms (rows, columns)."""
+    labels, _ = ndi.label(mask, np.ones((3, 3)))
+    size = [max(b[0].stop - b[0].start, b[1].stop - b[1].start) for b in ndi.find_objects(labels)]
+    unit = float(np.median([s for s in size if s >= 6] or [6]))
+    y, x = np.nonzero(mask)
+    if y.size > 30_000:
+        pick = np.random.default_rng(0).choice(y.size, 30_000, replace=False)
+        y, x = y[pick], x[pick]
+    return _line_modulation(y, x, unit), _line_modulation(x, y, unit)
+
+
+def sideways_ratio(mask: np.ndarray) -> float:
+    """Above 1 when the writing forms columns more clearly than rows."""
+    rows, columns = line_strengths(mask)
+    return columns / rows
+
+
+def _keep_text_runs(mask: np.ndarray, unit: float) -> np.ndarray:
+    """Drop ink with no neighbours to its side, such as bindings and margin lines."""
+    reach = 2 * int(1.2 * unit) + 1
+    joined = ndi.maximum_filter1d(mask, reach, axis=1)
+    labels, n = ndi.label(joined)
+    boxes = ndi.find_objects(labels)
+    wide = [b[1].stop - b[1].start - reach >= 2.5 * unit for b in boxes]
+    flat = [b[1].stop - b[1].start >= 0.8 * (b[0].stop - b[0].start) for b in boxes]
+    keep = np.concatenate(([False], np.array(wide, bool) & np.array(flat, bool)))
+    return mask & keep[labels]
+
+
+def analyse(source, turn: int | None = None) -> Analysis:
+    """Measure all features. Raises UnreadableImage when there is too little writing.
+
+    ``turn`` is the anticlockwise rotation in degrees (0, 90, 180, 270) that makes the
+    page upright; None detects sideways pages. An upside-down page is not detected, but a
+    half turn leaves every feature except ``baseline_wobble`` essentially unchanged.
+    """
     gray = source if isinstance(source, np.ndarray) else load_gray(source)
-    return _measure(*segment_ink(gray), MIN_COMPONENTS)
+    paper, contrast = _contrast(gray)
+    if turn is None:
+        turn = 90 if is_sideways(paper, contrast) else 0
+    paper, contrast = np.rot90(paper, turn // 90), np.rot90(contrast, turn // 90)
+
+    # The page-wide threshold is right for most photos. When its result is implausible,
+    # a dark edge has usually drowned out the writing, so look again for fainter ink.
+    best, problem = None, None
+    for threshold in _thresholds(contrast):
+        try:
+            result = _measure(_clean(contrast > threshold, paper), contrast, MIN_COMPONENTS)
+        except UnreadableImage as error:
+            problem = problem or error
+            continue
+        if best is None or len(result.problems) < len(best.problems):
+            best = result
+        if not best.problems:
+            break
+    if best is None:
+        raise problem
+    best.turn = turn
+    if turn:
+        best.warnings.append("The photo looked sideways, so it was turned before measuring.")
+    return best
+
+
+def find_problems(features: dict[str, float], lines: list[tuple[int, int]]) -> list[str]:
+    """Signs that something other than handwriting was measured.
+
+    The limits describe what is physically plausible on a page. They were not chosen
+    using any label.
+    """
+    problems = []
+    if len(lines) < 2:
+        problems.append("Fewer than two lines of writing were found.")
+    elif len(lines) > 2:
+        step = np.diff([(a + b) / 2 for a, b in lines])
+        if step.max() > 2 * step.min():
+            problems.append("The lines found are very unevenly spaced.")
+    if features["line_spacing"] > 7:
+        problems.append("The lines found are implausibly far apart.")
+    if features["baseline_wobble"] > 0.8:
+        problems.append("The letters found do not sit on lines.")
+    if features["word_gap"] > 3:
+        problems.append("The gaps between words are implausibly wide.")
+    return problems
 
 
 def analyse_strokes(samples, scale: float = 3.0) -> Analysis:
@@ -251,6 +418,12 @@ def analyse_strokes(samples, scale: float = 3.0) -> Analysis:
     return _measure(mask, mask.astype(np.float32), 4)
 
 
+def _heights(mask: np.ndarray) -> np.ndarray:
+    labels, _ = ndi.label(mask, np.ones((3, 3)))
+    heights = np.array([b[0].stop - b[0].start for b in ndi.find_objects(labels)])
+    return heights[heights >= 6]
+
+
 def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
     tilt = estimate_tilt(mask)
     if abs(tilt) > 0.3:
@@ -258,6 +431,10 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
         contrast = ndi.rotate(contrast, -tilt, order=1, reshape=True)
         mask = turned
 
+    if minimum == MIN_COMPONENTS:  # a photo, which can contain more than writing
+        heights = _heights(mask)
+        if heights.size:
+            mask = _keep_text_runs(mask, float(np.median(heights)))
     labels, _ = ndi.label(mask, np.ones((3, 3)))
     boxes = ndi.find_objects(labels)
     top = np.array([b[0].start for b in boxes])
@@ -271,8 +448,14 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
     unit = float(np.median(h[letters]))
     body = letters & (h > 0.5 * unit) & (h < 3 * unit)
 
-    lines = find_lines(mask, unit)
     centre = (top + bottom) / 2
+    lines = _main_lines(find_lines(mask, unit), centre[body])
+    if not lines:
+        raise UnreadableImage("No lines of writing found.")
+    outside = np.ones(mask.shape[0], bool)
+    for a, b in lines:
+        outside[a:b] = False
+    mask = mask & ~outside[:, None]
     slants, wobble, gaps = [], [], []
     for a, b in lines:
         slants.append(estimate_slant(mask[a:b]))
@@ -312,6 +495,7 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
         "ink_darkness_cv": _cv(darkness),
         "connectedness": float(np.mean(w[body]) / unit),
     }
+    problems = find_problems(features, lines) if minimum == MIN_COMPONENTS else []
     warnings = []
     if unit < 12:
         warnings.append("Letters are small in this image; move closer for better accuracy.")
@@ -319,7 +503,7 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
         warnings.append("Only one line found, so line spacing cannot be measured.")
     if features["ink_darkness"] < 0.15:
         warnings.append("The ink is faint; use a darker pen or better light.")
-    return Analysis(features, mask, lines, unit, int(letters.sum()), warnings)
+    return Analysis(features, mask, lines, unit, int(letters.sum()), warnings, problems)
 
 
 def overlay(result: Analysis) -> Image.Image:

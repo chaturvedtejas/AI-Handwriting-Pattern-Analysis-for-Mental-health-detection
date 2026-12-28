@@ -52,14 +52,20 @@ def _compared(value: float, pool: pd.Series, low: str, middle: str, high: str):
     return place, low if place < 100 / 3 else high if place > 200 / 3 else middle
 
 
-def photo_cards(features: dict, reference: pd.DataFrame) -> list[Card]:
-    """Cards for a photo, compared with the reference pages."""
+def photo_cards(
+    features: dict, reference: pd.DataFrame, unreliable: frozenset[str] = frozenset()
+) -> list[Card]:
+    """Cards for a photo, compared with the reference pages.
+
+    Features named in ``unreliable`` change too much between photos of the same page to
+    say anything about one person, so they get no card.
+    """
     cards = _shape_cards(features)
     if len(cards) and abs(features["line_tilt_deg"]) >= HILL_LIMIT:
         last = cards.pop()
         note = "A crooked photo can cause this too."
         cards.append(Card(last.title, last.answer, last.low, last.high, last.position, note))
-    if np.isfinite(features["size_cv"]):
+    if "size_cv" not in unreliable and np.isfinite(features["size_cv"]):
         place, answer = _compared(
             features["size_cv"],
             reference["size_cv"],
@@ -68,7 +74,7 @@ def photo_cards(features: dict, reference: pd.DataFrame) -> list[Card]:
             "Your letters come in lots of different sizes.",
         )
         cards.append(Card("Letter size", answer, "All alike", "Very mixed", _clip(place)))
-    if np.isfinite(features["word_gap"]):
+    if "word_gap" not in unreliable and np.isfinite(features["word_gap"]):
         place, answer = _compared(
             features["word_gap"],
             reference["word_gap"],
@@ -77,7 +83,7 @@ def photo_cards(features: dict, reference: pd.DataFrame) -> list[Card]:
             "You leave big gaps between words.",
         )
         cards.append(Card("Space", answer, "Close", "Wide", _clip(place)))
-    if np.isfinite(features["baseline_wobble"]):
+    if "baseline_wobble" not in unreliable and np.isfinite(features["baseline_wobble"]):
         place, answer = _compared(
             features["baseline_wobble"],
             reference["baseline_wobble"],

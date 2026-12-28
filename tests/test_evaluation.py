@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from test_pen_dynamics import recording
 
-from hpa.evaluation import _shuffle, agreement, evaluate
+from hpa.evaluation import _shuffle, agreement, detection_limit, evaluate, holm, models
 from hpa.experiments import train_pen_dynamics
 
 RNG = np.random.default_rng(0)
@@ -66,3 +66,30 @@ def test_training_from_svc_files(tmp_path):
     assert "skipped" in result["targets"]["anxiety"]
     with pytest.raises(ValueError, match="missing columns"):
         train_pen_dynamics(tmp_path, pd.DataFrame({"subject": ["a"]}))
+
+
+def test_holm_matches_a_worked_example():
+    adjusted = holm({"a": 0.01, "b": 0.04, "c": 0.03, "d": 0.005})
+    assert adjusted == pytest.approx({"d": 0.02, "a": 0.03, "c": 0.06, "b": 0.06})
+    assert holm({"a": 0.9, "b": 0.8}) == {"a": 1.0, "b": 1.0}
+
+
+def test_every_model_learns_a_clear_pattern_and_accepts_gaps():
+    x = RNG.normal(size=(160, 4))
+    y = (x[:, 0] > 0).astype(int)
+    x[::17, 1] = np.nan
+    for model in models():
+        result = evaluate(x, y, model=model, permutations=1, repeats=1)
+        assert result.balanced_accuracy > 0.8, model
+
+
+def test_evaluation_is_reproducible():
+    x, y = RNG.normal(size=(80, 3)), RNG.integers(0, 2, 80)
+    assert evaluate(x, y, permutations=5) == evaluate(x, y, permutations=5)
+
+
+def test_detection_limit_rises_with_the_effect():
+    power = detection_limit(
+        RNG.normal(size=(200, 4)), effects=(0.0, 3.0), trials=10, null_trials=30
+    )
+    assert power["0.0"] < 0.5 < power["3.0"]

@@ -87,3 +87,21 @@ def test_a_broken_photo_gets_friendly_advice(app):
     send_photo(app, "broken.png", b"not a picture")
     assert titles(app) == ["Add a photo of your writing"]
     assert "Try a darker pen" in app.warning[0].value
+
+
+def test_a_photo_can_be_turned_and_reported(app):
+    sample = (Path(APP).parent / "data" / "sample.png").read_bytes()
+    send_photo(app, "page.png", sample)
+    for turn in (90, 180, 270, 0):
+        click(app, "Turn the photo")
+        assert app.session_state.result["turn"] == turn
+    assert not app.warning
+
+
+def test_a_doubtful_photo_gets_a_warning_and_no_cards(app, monkeypatch):
+    from hpa import image_features
+
+    monkeypatch.setattr(image_features, "find_problems", lambda *_: ["Something is wrong."])
+    sample = (Path(APP).parent / "data" / "sample.png").read_bytes()
+    send_photo(app, "page.png", sample)
+    assert "not sure we found your writing" in app.warning[0].value

@@ -16,7 +16,7 @@ import streamlit as st
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from hpa import dass21, explain, image_features, pen_dynamics  # noqa: E402
+from hpa import dass21, explain, image_features, pen_dynamics, report  # noqa: E402
 from hpa.canvas import writing_canvas  # noqa: E402
 
 BLUE, INK, MUTED, GRID = "#2a78d6", "#0b0b0b", "#6b6a65", "#e1e0d9"
@@ -144,15 +144,27 @@ def photo() -> None:
     if upload:
         try:
             with st.spinner("Looking at your writing"):
-                shape = image_features.analyse(upload)
+                gray = image_features.load_gray(upload)
+                shape = image_features.analyse(gray)
         except image_features.UnreadableImage:
             st.warning(
                 "We could not find enough writing in that photo. Try a darker pen, more "
                 "light, and move closer so the writing fills the picture."
             )
             return
-        go("result", result={"kind": "photo", "shape": shape})
+        go("result", result={"kind": "photo", "shape": shape, "gray": gray})
         st.rerun()
+
+
+def turn_photo() -> None:
+    """Button callback: measure the photo again after a quarter turn."""
+    found = st.session_state.result
+    turn = (found.get("turn", found["shape"].turn) + 90) % 360
+    try:
+        shape, failed = image_features.analyse(found["gray"], turn), False
+    except image_features.UnreadableImage:
+        shape, failed = found["shape"], True
+    st.session_state.result = {**found, "shape": shape, "turn": turn, "failed": failed}
 
 
 @st.cache_data
@@ -173,19 +185,30 @@ def result() -> None:
     st.image(image_features.overlay(shape), width="stretch")
     st.caption("The blue marks show which way the letters lean.")
 
-    pen = None
+    if kind == "photo":
+        if shape.problems or found.get("failed"):
+            st.warning(
+                "We are not sure we found your writing. Look at the picture above. If it is "
+                "sideways, turn it. If it shows other things, take a new photo with only the "
+                "paper in it."
+            )
+        st.button("↻ Turn the photo", on_click=turn_photo, width="stretch")
+
+    pen, cards, reference = None, [], None
     if kind == "screen":
         try:
             samples = np.array(found["samples"], float)
             pen = pen_dynamics.extract(samples, max_pressure=1.0)
         except ValueError:
             pass
-        for card in explain.screen_cards(shape.features):
-            show_card(card)
+        cards = explain.screen_cards(shape.features)
     else:
-        reference = load_table("features.csv").query("readable")
-        for card in explain.photo_cards(shape.features, reference):
-            show_card(card)
+        reference = report.good_pages(load_table("features.csv"))
+        if not shape.problems:
+            unsteady = report.unreliable(load_json("validation.json")["reliability_spearman"])
+            cards = explain.photo_cards(shape.features, reference, unsteady)
+    for card in cards:
+        show_card(card)
     if pen:
         strokes = int(((samples[1:, 3] == 0) & (samples[:-1, 3] > 0)).sum())
         facts = explain.pen_facts(pen, strokes)
@@ -201,11 +224,30 @@ def result() -> None:
         width="stretch",
     )
     with st.expander("See all the numbers"):
-        numbers(shape, pen, kind == "screen")
+        if reference is None:
+            screen_numbers(shape, pen)
+        else:
+            photo_numbers(shape, cards, reference)
 
 
-def numbers(shape: image_features.Analysis, pen: dict | None, screen: bool) -> None:
-    names = ["slant_deg", "line_tilt_deg"] if screen else list(image_features.FEATURES)
+def photo_numbers(shape: image_features.Analysis, cards: list, reference: pd.DataFrame) -> None:
+    table = report.table(shape, reference, load_json("validation.json")["reliability_spearman"])
+    st.dataframe(table, hide_index=True, width="stretch")
+    st.caption(
+        "**Most pages** is the middle 80% of our reference photos. **Reliability** is how "
+        "well a number survives a different photo of the same page."
+    )
+    st.download_button(
+        "Save a report",
+        report.build(shape, cards, table),
+        "handwriting-report.html",
+        "text/html",
+        width="stretch",
+    )
+
+
+def screen_numbers(shape: image_features.Analysis, pen: dict | None) -> None:
+    names = ["slant_deg", "line_tilt_deg"]
     rows = [(image_features.FEATURES[n], shape.features[n]) for n in names]
     rows += [(pen_dynamics.FEATURES[n], v) for n, v in (pen or {}).items()]
     st.dataframe(
@@ -315,7 +357,7 @@ def how() -> None:
     )
     st.write(
         "Some websites say handwriting can show if a person is sad or stressed. We tested "
-        "that idea with 248 photos. **We found no good evidence for it**, so this app never "
+        "that idea on 250 photos. **We found no evidence we could trust**, so this app never "
         "guesses how you feel from your writing."
     )
     with st.expander("For grown-ups and engineers: see the test"):
@@ -326,26 +368,40 @@ def evidence() -> None:
     audit, check = load_json("audit.json"), load_json("validation.json")
     st.subheader("Can these photos predict mental health? Nothing here supports that.")
     st.write(
-        "The project's first version reported mental-health percentages. This audit asks "
-        "whether its labels carry any signal. Each score is compared with the same model "
-        "trained on shuffled labels."
+        "The project's first version reported mental-health percentages. The photos come from "
+        "a dataset made for reading text, and nobody measured how its writers felt. Label "
+        "file B is identical to a file named “random labels”, and no record was found of where "
+        "file A came from. Each score below is compared with the same model trained on shuffled "
+        "labels."
     )
-    names = {"label_set_a": "Label file A", "label_set_b": "Label file B"}
-    kinds = {"logistic": "logistic", "logistic_no_ink": "logistic without ink", "forest": "forest"}
+    names = {"label_set_a": "File A", "label_set_b": "File B (random)"}
+    kinds = {
+        "logistic": "logistic",
+        "logistic_tuned": "tuned logistic",
+        "svm": "support vectors",
+        "forest": "random forest",
+        "boosting": "boosting",
+    }
     rows = [
-        {"Test": f"{names[k]}, {text}", **v[m]}
+        {"Test": f"{names[k]}, {text}", **v["main"][m]}
         for k, v in audit["labels"].items()
         for m, text in kinds.items()
     ]
     control = audit["positive_control"]
-    rows.append({"Test": f"Control: {control['shear_deg']:.0f}° slant added", **control})
+    rows.append(
+        {
+            "Test": f"Control: {control['shear_deg']:.0f}° slant added",
+            **control,
+            "p_holm": control["p_value"],
+        }
+    )
     data = pd.DataFrame(rows)
     data["times_chance"] = data.balanced_accuracy / data.chance
     data["shuffled"] = data.null_95 / data.chance
     y = alt.Y("Test:N", sort=None, title=None)
     x = alt.X(
         "times_chance:Q",
-        title="Balanced accuracy, as a multiple of guessing",
+        title="Score (1 = guessing)",
         scale=alt.Scale(domain=[0, 2]),
         axis=alt.Axis(values=[0, 0.5, 1, 1.5, 2]),
     )
@@ -355,6 +411,7 @@ def evidence() -> None:
         alt.Tooltip("chance", format=".0%", title="Guessing"),
         alt.Tooltip("null_95", format=".1%", title="Shuffled labels, 95th percentile"),
         alt.Tooltip("p_value", format=".3f", title="p"),
+        alt.Tooltip("p_holm", format=".3f", title="p, corrected for ten tests"),
     ]
     bars = (
         alt.Chart(data)
@@ -372,15 +429,15 @@ def evidence() -> None:
         .encode(y=y, x=alt.X("edge:Q"), text=alt.Text("balanced_accuracy:Q", format=".0%"))
         .transform_calculate(edge="max(datum.times_chance, datum.shuffled)")
     )
-    st.altair_chart(style((bars + ticks + labels).properties(height=310)), width="stretch")
+    st.altair_chart(style((bars + ticks + labels).properties(height=410)), width="stretch")
     st.caption(
         "Black tick: 95% of shuffled-label runs score below it. A real effect must pass "
         "the tick. The control shows the method does find an effect that exists."
     )
+    passing = sum(r["p_holm"] < 0.05 for r in rows[:-1])
     st.write(
-        "One test passes: logistic regression on file A. It stops passing when the two ink "
-        "darkness features are removed. Those depend on lighting and camera, so a "
-        "likely explanation is how the photos were taken, not how people wrote."
+        f"**{passing} of the 10 label tests** pass after correcting for running ten of them. "
+        "Even a pass would only link the labels to the look of the page, not to how anyone felt."
     )
     a, b, c = st.columns(3)
     a.metric(
@@ -392,11 +449,11 @@ def evidence() -> None:
         "Training score",
         f"{audit['labels']['label_set_b']['forest_training_accuracy']:.0%}",
         help="Forest on the pages it learned from. On unseen pages the same model scores "
-        f"{audit['labels']['label_set_b']['forest']['balanced_accuracy']:.0%}.",
+        f"{audit['labels']['label_set_b']['main']['forest']['balanced_accuracy']:.0%}.",
     )
     c.metric(
         "Slant error",
-        f"{check['slant_median_abs_error_deg']:.1f}°",
+        f"{check['slant_change']['median_abs_error_deg']:.1f}°",
         help=f"Median over {check['pages']} real pages sheared by 5° and 10° each way.",
     )
 

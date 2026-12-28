@@ -6,9 +6,10 @@ Can a photo of someone's handwriting reveal depression, anxiety or stress? This 
 handwriting from photos and live pen strokes, explains it in words a child can read, and tests the
 question properly.
 
-**The answer from this data is no.** An earlier version of this project reported mental-health
-percentages. When I audited it, the labels turned out to carry no usable signal, and the one
-result that looked promising was a photography artefact. The audit is the most useful thing here.
+**This data cannot show that it can.** An earlier version of this project reported mental-health
+percentages. When I audited it, the photos turned out to come from a text-recognition dataset, one
+label file was a copy of a file named "random labels", and no model beat guessing. The audit is
+the most useful thing here.
 
 ![The app describing a page of handwriting](docs/app.png)
 
@@ -23,41 +24,43 @@ questionnaire, one question at a time, and always shows where to find help.
 
 ## What the audit found
 
-248 readable photos, two label files, 5-fold cross-validation, 200 label shuffles per test.
-Guessing scores 25% on the four classes.
+236 photos that passed a quality check, 5 models, 2 label files, 5-fold cross-validation and 500
+label shuffles per test. Guessing scores 25% on the four classes.
 
-| Test | Balanced accuracy | Shuffled labels, 95th percentile | p |
+| Test | Balanced accuracy | p | p, corrected for 10 tests |
 |---|---|---|---|
-| Label file A, logistic regression | **32.1%** | 29.0% | 0.005 |
-| Label file A, without the ink darkness features | 25.9% | 28.9% | 0.36 |
-| Label file A, random forest | 28.8% | 30.4% | 0.13 |
-| Label file B, logistic regression | 27.6% | 29.7% | 0.19 |
-| Label file B, without the ink darkness features | 28.0% | 30.1% | 0.17 |
-| Label file B, random forest | 28.2% | 29.9% | 0.20 |
-| Positive control: detect an added 8° slant (guessing = 50%) | **67.9%** | 55.2% | 0.005 |
+| Label file A, best of 5 models | 26.1% | 0.38 | 1.0 |
+| Label file B (random), best of 5 models | 28.2% | 0.18 | 1.0 |
+| Control: detect an added 8° slant (guessing = 50%) | **67.2%** | 0.002 | |
 
-- **The one hit is probably a confound.** File A beats chance only while the model can see how dark
-  the ink looks, which depends on lighting and camera. I ran the no-ink check after seeing the
-  first result, so treat it as an explanation to test, not a proven one.
-- **The two label files contradict each other.** They agree on 22.6% of images (Cohen's κ = −0.03),
-  which is chance level. At least one of them cannot describe the writers.
-- **Training accuracy hides all of this.** The forest scores 98% on the file B pages it was trained
-  on and 28% on pages it has not seen.
-- **The method can find a real effect.** The positive control shows that. Effects much weaker than
-  the control could still be missed with 248 pages.
+- **The labels do not describe the writers.** File B is identical to a file named
+  `hpa_random_labels_metadata.csv`, and no record was found of where file A came from. The two agree
+  on 22.5% of pages, which is chance (Cohen's κ = −0.03).
+- **Training accuracy hides this.** A random forest scores 97% on the file A pages it was trained on
+  and 25% on pages it has not seen.
+- **The method can find a real effect**, as the control shows. Small effects would be missed.
+- **Correction:** version 1.0 reported one test above chance and blamed lighting. Better measurement
+  removed the result, and the lighting explanation was wrong too.
+
+The [research notes](docs/research.md) cover the dataset, method, full results and limits.
 
 ## What it does
 
 | Part | Detail |
 |---|---|
-| **Photo measurement** | 13 features such as slant, spacing and baseline. Handles shadows, ruled paper, clutter and tilt. 248 of 250 real phone photos were measurable. |
+| **Photo measurement** | 13 features such as slant, spacing and baseline. Handles shadows, ruled paper, clutter and sideways photos, and flags results that look wrong. |
+| **Report** | Plain findings, typical ranges and a reliability rating for every number, saved as one HTML file. |
 | **Pen dynamics** | 10 features such as pauses, fluency and pressure, from a browser canvas or EMOTHAW `.svc` tablet files. |
 | **DASS-21** | Published scoring and severity bands, tested at every boundary. |
-| **Evaluation** | Permutation tests, a positive control, and folds that never split one person's samples. |
+| **Evaluation** | Permutation tests, Holm correction, a positive control, a detection limit, and folds that never split one person's samples when the writer is known. |
 
-Slant is checked against known answers. When real pages are sheared by 5° and 10° each way, the
-median error is **1.0°**, and 69% of measurements land within 2°. On-screen writing is tested the same
-way, but it is only compared by angle, because the reference pages are pen on paper.
+How well it measures, on real photos:
+
+| Check | Result |
+|---|---|
+| Text lines counted exactly, on 40 pages kept aside for testing | 31 of 40 (version 1.0: 22) |
+| Median error when a page is sheared by a known angle | 0.8° |
+| Sideways photos detected | 20 of 21, with 2 false alarms in 228 |
 
 ## Run it
 
@@ -70,9 +73,9 @@ The command line needs the package installed (`pip install -e ".[app,dev]"`):
 
 ```bash
 hpa measure data/sample.png          # features for one image
-hpa audit                            # repeat the audit above (several minutes)
+hpa audit                            # repeat the audit above (about 40 minutes)
 hpa extract path/to/images           # rebuild data/features.csv
-hpa validate path/to/images          # repeat the slant check
+hpa validate path/to/images          # repeat the measurement checks
 hpa train-pen path/to/EMOTHAW labels.csv
 pytest
 ```
@@ -81,9 +84,9 @@ pytest
 
 ```mermaid
 flowchart LR
-  P[Photo] --> I[Remove shadow and ruling] --> S[Find lines and strokes] --> F[13 style features]
+  P[Photo] --> I[Remove shadow and clutter] --> S[Find lines and strokes] --> F[13 style features] --> Q[Quality check]
   T[Tablet or canvas] --> D[10 movement features]
-  F --> E[Permutation-tested evaluation]
+  Q --> E[Permutation-tested evaluation]
   D --> E
   L[Labels or DASS scores] --> E
 ```
@@ -94,8 +97,9 @@ flowchart LR
 | `src/hpa/pen_dynamics.py` | Pen samples to features |
 | `src/hpa/dass21.py` | Questionnaire and scoring |
 | `src/hpa/evaluation.py` | Cross-validation and permutation tests |
-| `src/hpa/experiments.py` | The audit, the slant check and EMOTHAW training |
+| `src/hpa/experiments.py` | The audit, the measurement checks and EMOTHAW training |
 | `src/hpa/explain.py` | Measurements to plain sentences, with a test that bans health claims |
+| `src/hpa/report.py` | Numbers table and HTML report |
 | `src/hpa/canvas.py`, `app.py` | Browser canvas and app screens |
 
 Image processing uses only NumPy, SciPy and Pillow.
@@ -113,8 +117,7 @@ folder such as `Collection1/user00001`; every `.svc` file inside it belongs to t
 
 - This is a research demo. It is not a medical device and does not diagnose anyone.
 - A photo contains no pen pressure or timing, so those are never estimated from one.
-- The origin of both label files is undocumented, and it is unknown whether any writer contributed
-  more than one page.
+- It is unknown whether any writer contributed more than one page.
 - The photos are not included because they are other people's handwriting. The measured features are
   in `data/features.csv`. The sample page is computer drawn.
 
