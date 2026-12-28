@@ -16,7 +16,7 @@ import streamlit as st
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from hpa import dass21, explain, image_features, pen_dynamics, report  # noqa: E402
+from hpa import dass21, explain, image_features, pen_dynamics, report, service  # noqa: E402
 from hpa.canvas import writing_canvas  # noqa: E402
 
 BLUE, INK, MUTED, GRID = "#2a78d6", "#0b0b0b", "#6b6a65", "#e1e0d9"
@@ -70,6 +70,27 @@ def style(chart: alt.Chart) -> alt.Chart:
     )
 
 
+@st.cache_resource
+def gate() -> service.Gate:
+    """One queue shared by every visitor."""
+    return service.Gate()
+
+
+def measure(kind: str, work, *args) -> image_features.Analysis:
+    """Run a measurement in the shared queue and log its outcome, never its content."""
+    with gate().measuring(kind) as fields:
+        try:
+            shape = work(*args)
+        except ValueError:
+            fields["outcome"] = "unreadable"
+            raise
+        fields["outcome"] = "doubtful" if shape.problems else "ok"
+        return shape
+
+
+BUSY = "Lots of people are using this right now. Please wait a minute and try again."
+
+
 def go(page: str, **state) -> None:
     """Button callback: show another screen."""
     st.session_state.update(page=page, **state)
@@ -119,7 +140,10 @@ def write() -> None:
     samples = writing_canvas(f"pad_{st.session_state.get('attempt', 0)}")
     if samples:
         try:
-            shape = image_features.analyse_strokes(samples)
+            shape = measure("screen", image_features.analyse_strokes, samples)
+        except service.Busy:
+            st.warning(BUSY)
+            return
         except ValueError:
             st.warning(
                 "That was a bit too short to measure. Write a few more words, then tap "
@@ -145,7 +169,10 @@ def photo() -> None:
         try:
             with st.spinner("Looking at your writing"):
                 gray = image_features.load_gray(upload)
-                shape = image_features.analyse(gray)
+                shape = measure("photo", image_features.analyse, gray)
+        except service.Busy:
+            st.warning(BUSY)
+            return
         except image_features.UnreadableImage:
             st.warning(
                 "We could not find enough writing in that photo. Try a darker pen, more "
@@ -161,8 +188,9 @@ def turn_photo() -> None:
     found = st.session_state.result
     turn = (found.get("turn", found["shape"].turn) + 90) % 360
     try:
-        shape, failed = image_features.analyse(found["gray"], turn), False
-    except image_features.UnreadableImage:
+        shape = measure("turn", image_features.analyse, found["gray"], turn)
+        failed = False
+    except (image_features.UnreadableImage, service.Busy):
         shape, failed = found["shape"], True
     st.session_state.result = {**found, "shape": shape, "turn": turn, "failed": failed}
 
@@ -437,7 +465,8 @@ def evidence() -> None:
     passing = sum(r["p_holm"] < 0.05 for r in rows[:-1])
     st.write(
         f"**{passing} of the 10 label tests** pass after correcting for running ten of them. "
-        "Even a pass would only link the labels to the look of the page, not to how anyone felt."
+        "When ten tests are run, one bar passing its tick by luck is not unusual. Even a real "
+        "pass would only link the labels to the look of the page, not to how anyone felt."
     )
     a, b, c = st.columns(3)
     a.metric(
@@ -467,11 +496,16 @@ PAGES = {
     "how": how,
 }
 
+service.set_up_logging()
 st.html(STYLE)
 page = st.session_state.get("page", "home")
 if page != "home":
     st.button("← Home", on_click=go, args=["home"], type="tertiary")
-PAGES[page]()
+try:
+    PAGES[page]()
+except Exception:
+    code = service.log_error()
+    st.error(f"Something went wrong on our side. Please go back and try again. (Code {code})")
 if page in ("home", "result"):
     with st.container(key="footer"):
         st.divider()

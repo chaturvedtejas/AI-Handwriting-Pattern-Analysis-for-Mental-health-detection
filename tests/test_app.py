@@ -105,3 +105,26 @@ def test_a_doubtful_photo_gets_a_warning_and_no_cards(app, monkeypatch):
     sample = (Path(APP).parent / "data" / "sample.png").read_bytes()
     send_photo(app, "page.png", sample)
     assert "not sure we found your writing" in app.warning[0].value
+
+
+def test_a_crash_shows_a_code_and_no_details(app, monkeypatch):
+    from hpa import image_features
+
+    def crash(*_):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(image_features, "overlay", crash)
+    click(app, "example")
+    assert "Code" in app.error[0].value and "secret" not in app.error[0].value
+
+
+def test_a_full_server_asks_people_to_wait(app, monkeypatch):
+    from hpa import service
+
+    def full(*_):
+        raise service.Busy
+
+    monkeypatch.setattr(service.Gate, "measuring", full)
+    sample = (Path(APP).parent / "data" / "sample.png").read_bytes()
+    send_photo(app, "page.png", sample)
+    assert "Please wait" in app.warning[0].value

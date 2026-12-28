@@ -8,7 +8,7 @@ question properly.
 
 **This data cannot show that it can.** An earlier version of this project reported mental-health
 percentages. When I audited it, the photos turned out to come from a text-recognition dataset, one
-label file was a copy of a file named "random labels", and no model beat guessing. The audit is
+label file was a copy of a file named "random labels", and no model beat guessing reliably. The audit is
 the most useful thing here.
 
 ![The app describing a page of handwriting](docs/app.png)
@@ -24,23 +24,25 @@ questionnaire, one question at a time, and always shows where to find help.
 
 ## What the audit found
 
-236 photos that passed a quality check, 5 models, 2 label files, 5-fold cross-validation and 500
+237 photos that passed a quality check, 5 models, 2 label files, 5-fold cross-validation and 500
 label shuffles per test. Guessing scores 25% on the four classes.
 
 | Test | Balanced accuracy | p | p, corrected for 10 tests |
 |---|---|---|---|
-| Label file A, best of 5 models | 26.1% | 0.38 | 1.0 |
-| Label file B (random), best of 5 models | 28.2% | 0.18 | 1.0 |
-| Control: detect an added 8° slant (guessing = 50%) | **67.2%** | 0.002 | |
+| Label file A, best of 5 models | 31.5% | 0.04 | 0.36 |
+| Label file B (random), best of 5 models | 28.7% | 0.12 | 1.0 |
+| Control: detect an added 8° slant (guessing = 50%) | **65.5%** | 0.002 | |
 
 - **The labels do not describe the writers.** File B is identical to a file named
   `hpa_random_labels_metadata.csv`, and no record was found of where file A came from. The two agree
   on 22.5% of pages, which is chance (Cohen's κ = −0.03).
-- **Training accuracy hides this.** A random forest scores 97% on the file A pages it was trained on
-  and 25% on pages it has not seen.
+- **Training accuracy hides this.** A random forest scores 96% on the file A pages it was trained on
+  and 27% on pages it has not seen.
 - **The method can find a real effect**, as the control shows. Small effects would be missed.
-- **Correction:** version 1.0 reported one test above chance and blamed lighting. Better measurement
-  removed the result, and the lighting explanation was wrong too.
+- **One loose end:** ink darkness alone is weakly linked to file A (33.6%, p = 0.004, exploratory). It
+  may be luck. It says nothing about mental health, because nobody assessed the writers.
+- **Correction:** version 1.0 reported one test above chance and blamed lighting. With better
+  measurement that test no longer passes, and the lighting explanation has no support.
 
 The [research notes](docs/research.md) cover the dataset, method, full results and limits.
 
@@ -58,9 +60,9 @@ How well it measures, on real photos:
 
 | Check | Result |
 |---|---|
-| Text lines counted exactly, on 40 pages kept aside for testing | 31 of 40 (version 1.0: 22) |
+| Text lines counted exactly, on 50 pages kept aside for testing | 46 of 50 |
 | Median error when a page is sheared by a known angle | 0.8° |
-| Sideways photos detected | 20 of 21, with 2 false alarms in 228 |
+| Sideways photos detected | 20 of 21, with 1 false alarm in 228 |
 
 ## Run it
 
@@ -68,6 +70,9 @@ How well it measures, on real photos:
 pip install -r requirements.txt
 streamlit run app.py
 ```
+
+Or with Docker: `docker build -t hpa . && docker run -p 8501:8501 hpa`. The
+[operations guide](docs/operations.md) covers hosting, limits, logs and updates.
 
 The command line needs the package installed (`pip install -e ".[app,dev]"`):
 
@@ -100,6 +105,7 @@ flowchart LR
 | `src/hpa/experiments.py` | The audit, the measurement checks and EMOTHAW training |
 | `src/hpa/explain.py` | Measurements to plain sentences, with a test that bans health claims |
 | `src/hpa/report.py` | Numbers table and HTML report |
+| `src/hpa/service.py` | Logs without personal data, limits and error codes |
 | `src/hpa/canvas.py`, `app.py` | Browser canvas and app screens |
 
 Image processing uses only NumPy, SciPy and Pillow.

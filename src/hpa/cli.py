@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--labels", type=Path, default=Path("data/labels.csv"))
     p.add_argument("--out", type=Path)
     p.add_argument("--permutations", type=int, default=500)
+    p.add_argument("--workers", type=int, default=4)
 
     p = sub.add_parser("train-pen", help="evaluate pen recordings against DASS scores")
     p.add_argument("folder", type=Path)
@@ -78,10 +79,11 @@ def main(argv: list[str] | None = None) -> None:
         )
         if notes is not None:
             result["line_counts"] = experiments.validate_lines(args.folder, notes, args.workers)
+            result["direction"] = experiments.validate_direction(args.folder, notes, args.workers)
         _save(result | {"versions": _versions()}, args.out)
     elif args.command == "audit":
         features, labels = pd.read_csv(args.features), pd.read_csv(args.labels)
-        result = experiments.audit_labels(features, labels, args.permutations)
+        result = experiments.audit_labels(features, labels, args.permutations, args.workers)
         _save(result | {"versions": _versions()}, args.out)
     else:
         labels = pd.read_csv(args.labels)

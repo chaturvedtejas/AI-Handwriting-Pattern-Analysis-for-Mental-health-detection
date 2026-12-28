@@ -62,8 +62,12 @@ So file B is best read as a negative control: a sound method should find nothing
    pen, anything on a background far darker than the paper, and ink with no neighbour beside it.
 5. **Tilt** is the rotation that makes the row profile sharpest. **Slant** is the shear that makes
    the column profile sharpest.
-6. **Lines** are split at valleys of the row profile.
-7. **Quality check.** Results that are physically implausible, such as lines more than seven letter
+6. **Lines** are split at valleys of the row profile. How often the profile repeats gives the
+   page's own line spacing, which sets how close two lines may be.
+7. **Word gaps.** The slant is undone so letters do not overhang, and Otsu's criterion on the page's
+   own gaps separates letter gaps from word gaps.
+8. **Stroke thickness** is four times the mean distance from ink to the edge of its stroke.
+9. **Quality check.** Results that are physically implausible, such as lines more than seven letter
    heights apart, trigger a second look with more sensitive thresholds. If no attempt is
    plausible, the page is flagged. The app then shows no findings, and the audit leaves it out.
 
@@ -86,61 +90,80 @@ size with ascenders and joined letters. `ink_darkness` is contrast in the photo,
 - **Follow-ups** on feature groups are exploratory and are not corrected.
 - **Positive control:** half of the pages are sheared by 8° and the model must tell which.
 - **Detection limit:** how large a planted class difference the dataset could reveal.
-- **No separate test set** is used for the labels. With 236 pages it would hold about 47 and be far
+- **No separate test set** is used for the labels. With 237 pages it would hold about 47 and be far
   noisier than cross-validation. The measurement rules were changed after version 1.0's scores were
   known, but by looking at pages and line counts, never at labels.
 
-Line finding is different, because its rules were adjusted by looking at failures. It therefore has
-a tuning set of 40 pages and a test set of 40 others. The test pages were counted by eye before
-scoring and were scored once, after the rules were frozen.
+Line finding is different, because its rules were adjusted by looking at failures. It has 80 tuning
+pages and a test set of 50 others. The test pages were counted by eye and the targets were set (90%
+exact, 95% within one line) before any scoring, and the frozen code was scored once.
 
 ## 6. Results
 
 ### The labels
 
-236 of 250 pages passed the quality check. One of them has no label in file A.
+237 of 250 pages passed the quality check. One of them has no label in file A.
 
 | Model | File A | p | File B (random) | p |
 |---|---|---|---|---|
-| Logistic regression | 26.1% | 0.38 | 25.8% | 0.46 |
-| Logistic regression, tuned | 24.5% | 0.53 | 24.7% | 0.54 |
-| Support vector machine | 25.6% | 0.42 | 28.2% | 0.18 |
-| Random forest | 24.7% | 0.53 | 23.0% | 0.71 |
-| Gradient boosting | 23.0% | 0.72 | 23.6% | 0.70 |
+| Logistic regression | 23.5% | 0.66 | 28.3% | 0.16 |
+| Logistic regression, tuned | 31.5% | 0.04 | 28.7% | 0.12 |
+| Support vector machine | 25.7% | 0.41 | 26.7% | 0.29 |
+| Random forest | 27.3% | 0.27 | 23.9% | 0.63 |
+| Gradient boosting | 24.9% | 0.50 | 23.0% | 0.72 |
 
-Guessing scores 25%, and 95% of shuffled-label runs stay below about 31%. No test passes before
-or after Holm correction (every corrected p is 1.0).
+Guessing scores 25%, and 95% of shuffled-label runs stay below about 31%. **No test passes after Holm
+correction** (the smallest corrected p is 0.36).
 
-- **Positive control:** an added 8° slant is found with 67% balanced accuracy against 50% for
+- **Positive control:** an added 8° slant is found with 65% balanced accuracy against 50% for
   guessing (p = 0.002), so the pipeline can detect an effect that exists.
 - **Agreement:** the two files match on 22.5% of pages (Cohen's κ = −0.03), as chance would give.
-- **Overfitting:** the random forest scores 97% to 99% on its own training pages and 23% to 25% on
+- **Overfitting:** the random forest scores 96% to 98% on its own training pages and 24% to 27% on
   unseen ones.
-- **Follow-ups:** of ten uncorrected tests on feature groups, one is just below 0.05 (ink features
-  on file A, 31.0%, p = 0.04). One in ten is unremarkable. Features of the photo itself, such as
-  brightness and sharpness, do not predict either file.
 
-### A correction to version 1.0
+### One unexplained association
+
+In the exploratory follow-ups, the two ink darkness features alone score **33.6% on file A**
+(p = 0.004). That survives correction for the ten follow-ups, barely (0.04), and the same features
+leaned the same way in earlier versions of the measurements, on the same photos.
+
+It should not be over-read or hidden:
+
+- It is **not evidence about mental health**, because nobody assessed the writers.
+- Lighting and camera features do not predict file A (22.9%, p = 0.71), so they do not explain it.
+- It may be luck. The follow-ups were chosen after seeing earlier results, and these are always the
+  same 250 photos.
+- It may be real but dull, for example if whoever made file A looked at the pages. Without a record of
+  how the file was made, this data cannot tell.
+
+### Corrections to version 1.0
 
 Version 1.0 reported that logistic regression beat chance on file A (32.1%, p = 0.005) and suggested
-lighting as the cause. **Neither holds up.** That version measured 21 sideways pages as if they were
-upright, accepted implausible results without warning, and did not correct for running several
-tests. With those problems fixed the score is 26.1% (p = 0.38), and a direct test found no
-sign that lighting or camera explains the labels.
+lighting as the cause. That version measured 21 sideways pages as if they were upright, accepted
+implausible results without warning, and did not correct for running several tests. The same
+test now scores 23.5% (p = 0.66), and the lighting explanation has no support.
 
 ### The measurements
 
-| Check | Version 1.0 | Now |
+All versions were scored on the same 50 test pages.
+
+| Check | Version 1.1 | Now |
 |---|---|---|
-| Lines counted exactly, 40 test pages | 22 | **31** |
-| Lines counted exactly, 40 tuning pages | 29 | 34 |
-| Median error of a known change in slant | 0.96° | **0.82°** |
-| Changes in slant measured within 2° | 69% | **76%** |
+| Lines counted exactly, 50 test pages | 43 | **46** |
+| Lines counted within one, 50 test pages | 49 | 48 |
+| Median error of a known change in slant | 0.82° | 0.80° |
+| Changes in slant measured within 2° | 76% | **82%** |
 
-On the test pages, 37 of 40 counts are within one line. The quality check rejected 3 of the 40, and 7
-of the 37 it passed still have a wrong count, so it catches gross failures and not every error.
+46 of 50 is 92%, and the uncertainty is wide: the 95% interval is about 81% to 97%, so the gain over
+version 1.1 could be luck. The quality check passed all 50 pages, including the 4 with a wrong count,
+so it catches gross failures and not small ones. A few test pages had been looked at, though not
+scored, during earlier work.
 
-The sideways detector finds 20 of 21 sideways pages, with 2 false alarms among 228 others. Its
+**Word gaps** can be checked too, because every page holds the same 28 words. On test pages with the
+right line count, the number of word gaps is off by 2.5 at the median, and within 3 on 59% of pages.
+On the tuning pages the old rule was off by 10.
+
+**The sideways detector** finds 20 of 21 sideways pages, with 1 false alarm among 228 others. Its
 cut-off was chosen on these same photos, so expect somewhat worse on new ones.
 
 **Reliability** is the rank correlation between a feature on 38 pages and on altered copies of them
@@ -148,12 +171,13 @@ cut-off was chosen on these same photos, so expect somewhat worse on new ones.
 
 | Rating | Features |
 |---|---|
-| High (0.8 or more) | slant 0.88, line tilt 0.96, ink darkness 0.89 |
-| Medium (0.5 to 0.8) | letter size variation 0.79, joined width 0.79, slant variation 0.67, line spacing 0.61, gap variation 0.56, ink variation 0.53, baseline 0.50 |
-| Low (under 0.5) | stroke thickness variation 0.46, stroke thickness 0.41, word gap 0.38 |
+| High (0.8 or more) | line tilt 0.95, ink darkness 0.91, stroke thickness 0.87, slant 0.86 |
+| Medium (0.5 to 0.8) | joined width 0.76, letter size variation 0.73, word gap 0.65, slant variation 0.65, line spacing 0.61 |
+| Low (under 0.5) | ink variation 0.48, baseline 0.45, stroke thickness variation 0.43, gap variation 0.41 |
 
-With 38 pages these values are rough. In another sample of pages, word gap scored 0.78 on the smaller
-copies. The app does not present low-rated features as findings.
+Stroke thickness was 0.41 and word gap 0.38 in version 1.1. With 38 pages these values are rough and
+move between samples: baseline fell from 0.50 to 0.45. The app does not present low-rated features as
+findings.
 
 ## 7. Limitations
 
@@ -161,10 +185,11 @@ copies. The app does not present low-rated features as findings.
    anything about handwriting and mental health in people.
 2. **Only large effects could be found.** If one class differed from the rest by a full standard
    deviation in one feature, this design would notice about 60% of the time. At half a standard
-   deviation it would notice about 20% of the time.
+   deviation it would notice about 15% of the time.
 3. **Unknown writers.** Pages by the same person could not be kept in the same fold.
 4. **One text, one task.** Reference ranges come from people copying the same sentences.
-5. **Word gaps and stroke thickness** are not reliable enough to compare people.
+5. **Baseline and the variation features** marked low above are not reliable enough to compare
+   people.
 6. **The line counts were made by one annotator**, an AI assistant reading the page images, with no
    second annotator to check them.
 7. **Pen dynamics** were tested on simulated recordings only.
@@ -176,7 +201,6 @@ copies. The app does not present low-rated features as findings.
 | A neural network on the photos | 250 images with unverified labels would only teach it to memorise |
 | SMOTE or synthetic labels | The classes are nearly balanced, and invented data cannot add evidence |
 | A stress or personality score | Nothing here supports one |
-| An adaptive word gap cut-off | Tried on 34 pages and no more stable than the simple rule |
 
 ## 9. Next steps
 
@@ -189,7 +213,7 @@ copies. The app does not present low-rated features as findings.
 
 ```bash
 pip install -e ".[app,dev]"
-hpa audit --out data/audit.json    # uses the published tables; about 40 minutes on 4 cores
+hpa audit --out data/audit.json    # uses the published tables; about 40 minutes with 4 workers
 ```
 
 These two need the photos, which are not published because they are other people's handwriting:

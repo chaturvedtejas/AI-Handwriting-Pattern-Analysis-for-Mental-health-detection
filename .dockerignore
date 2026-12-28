@@ -1,0 +1,8 @@
+*
+!app.py
+!requirements.lock
+!src
+!data
+!.streamlit
+**/__pycache__
+**/secrets.toml

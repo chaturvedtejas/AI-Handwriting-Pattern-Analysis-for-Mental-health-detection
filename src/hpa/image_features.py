@@ -7,6 +7,7 @@ a photograph does not contain it. ``ink_darkness`` is only how dark the ink look
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -15,6 +16,9 @@ from scipy import ndimage as ndi
 
 MAX_SIDE = 1600
 MIN_SIDE = 100
+MAX_PIXELS = 60_000_000  # a small file can unpack to an enormous image
+FORMATS = ("JPEG", "PNG")  # only these decoders ever see an upload
+MAX_SAMPLES = 20_000  # several minutes of continuous writing on screen
 MIN_COMPONENTS = 15
 
 FEATURES: dict[str, str] = {
@@ -48,12 +52,15 @@ class Analysis:
     warnings: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     turn: int = 0
+    n_word_gaps: int = 0
 
 
 def load_gray(source) -> np.ndarray:
     """Load an image as float grayscale in [0, 1], upright and at a bounded size."""
     try:
-        image = source if isinstance(source, Image.Image) else Image.open(source)
+        image = source if isinstance(source, Image.Image) else Image.open(source, formats=FORMATS)
+        if image.width * image.height > MAX_PIXELS:
+            raise UnreadableImage("The image has too many pixels.")
         image = ImageOps.exif_transpose(image)
         image.load()
     except (UnidentifiedImageError, Image.DecompressionBombError) as error:
@@ -122,17 +129,20 @@ def ink_threshold(contrast: np.ndarray) -> np.ndarray:
     return ndi.zoom(level, zoom, order=1)[: contrast.shape[0], : contrast.shape[1]]
 
 
-def _thresholds(contrast: np.ndarray) -> list:
-    """Ink thresholds to try, from the least to the most sensitive to faint writing."""
+def _thresholds(contrast: np.ndarray) -> Iterator:
+    """Ink thresholds to try, from the least to the most sensitive to faint writing.
+
+    Each is worked out only when it is asked for, because most photos need just the first.
+    """
     candidates = contrast[contrast > 0.04]
     if candidates.size < 100:
         raise UnreadableImage("No ink found. Is the page blank or very faint?")
     page = max(otsu(candidates), 0.07)
-    options = [page]
+    yield page
     faint = candidates[candidates < page]
     if faint.size >= 100:
-        options.append(max(otsu(faint), 0.05))
-    return [*options, ink_threshold(contrast)]
+        yield max(otsu(faint), 0.05)
+    yield ink_threshold(contrast)
 
 
 def _contrast(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -207,6 +217,11 @@ def _clean(mask: np.ndarray, paper: np.ndarray) -> np.ndarray:
     count = np.bincount(blocks[cy, cx], minlength=k + 1)
     count[0] = 0
     good = count >= max(0.25 * count.max(), 1)
+    # A short last line can stand apart. Keep small groups close to a large one.
+    reach = 2 * (int(4 * typical) // step) + 1
+    near = np.unique(blocks[ndi.maximum_filter(good[blocks], size=reach)])
+    good[near] |= count[near] >= 4
+    good[0] = False
     return mask & np.kron(good[blocks], np.ones((step, step), bool))[:rows, :cols]
 
 
@@ -250,12 +265,33 @@ def estimate_slant(mask: np.ndarray, limit: int = 50) -> float:
     return float(angles[i])
 
 
+def _line_pitch(profile: np.ndarray, letter_height: float) -> float:
+    """Distance between text lines, from how the row profile repeats."""
+    wave = ndi.gaussian_filter1d(profile, 0.15 * letter_height)
+    wave = wave - wave.mean()
+    low, high = int(0.9 * letter_height), int(min(6 * letter_height, len(wave) - 1))
+    if high - low < 5:
+        return 2 * letter_height
+    match = np.correlate(wave, wave, "full")[len(wave) - 1 :]
+    match = match / max(match[0], 1e-9)
+    lags = np.arange(low + 1, high)
+    peak = lags[(match[lags] >= match[lags - 1]) & (match[lags] >= match[lags + 1])]
+    peak = peak[match[peak] > 0.15]
+    if peak.size == 0:
+        return 2 * letter_height
+    # Multiples of the pitch match too, so take the shortest that is nearly as good.
+    return float(peak[match[peak] >= 0.7 * match[peak].max()][0])
+
+
 def find_lines(mask: np.ndarray, letter_height: float) -> list[tuple[int, int]]:
     """Split a deskewed page into text lines at valleys of the row profile."""
-    profile = ndi.gaussian_filter1d(mask.sum(axis=1).astype(float), letter_height * 0.35)
-    window = max(int(letter_height * 1.1), 3)
+    profile = mask.sum(axis=1).astype(float)
+    pitch = _line_pitch(profile, letter_height)
+    profile = ndi.gaussian_filter1d(profile, min(0.18 * pitch, 0.4 * letter_height))
+    window = max(int(0.45 * pitch), 3)
     peaks = np.flatnonzero(
-        (profile == ndi.maximum_filter1d(profile, 2 * window + 1)) & (profile > 0.2 * profile.max())
+        (profile == ndi.maximum_filter1d(profile, 2 * window + 1))
+        & (profile > 0.12 * profile.max())
     )
     if peaks.size == 0:
         return []
@@ -405,8 +441,13 @@ def analyse_strokes(samples, scale: float = 3.0) -> Analysis:
     data = np.asarray(samples, float)
     if data.ndim != 2 or len(data) < 20:
         raise UnreadableImage("Too little writing to measure. Write a few words.")
+    # These numbers come from a browser, so nothing about them can be taken for granted.
+    if data.shape[1] < 4 or len(data) > MAX_SAMPLES or not np.isfinite(data[:, :4]).all():
+        raise UnreadableImage("The writing could not be read.")
     xy = data[:, :2] * scale
     xy = xy - xy.min(axis=0) + 20
+    if xy.max() > 4 * MAX_SIDE:
+        raise UnreadableImage("The writing could not be read.")
     width, height = np.ceil(xy.max(axis=0) + 20).astype(int)
     page = Image.new("L", (int(width), int(height)), 0)
     draw = ImageDraw.Draw(page)
@@ -422,6 +463,29 @@ def _heights(mask: np.ndarray) -> np.ndarray:
     labels, _ = ndi.label(mask, np.ones((3, 3)))
     heights = np.array([b[0].stop - b[0].start for b in ndi.find_objects(labels)])
     return heights[heights >= 6]
+
+
+def _gaps(line: np.ndarray, slant: float) -> np.ndarray:
+    """Blank widths along a line, after undoing the slant so letters do not overhang."""
+    y, x = np.nonzero(line)
+    upright = np.round(x + y * np.tan(np.radians(np.nan_to_num(slant)))).astype(int)
+    step = np.diff(np.unique(upright))
+    return step[step > 1] - 1
+
+
+def word_gap_cut(gaps: np.ndarray) -> float:
+    """The gap, in letter heights, that best separates letter gaps from word gaps.
+
+    Otsu's criterion on the page's own gaps, kept within a plausible range.
+    """
+    if gaps.size < 4:
+        return 0.45
+    g = np.sort(np.minimum(gaps, 2))
+    n = np.arange(1, g.size)
+    below = np.cumsum(g)[:-1] / n
+    above = (g.sum() - np.cumsum(g)[:-1]) / (g.size - n)
+    k = int(np.argmax(n * (g.size - n) * (above - below) ** 2))
+    return float(np.clip((g[k] + g[k + 1]) / 2, 0.3, 1.2))
 
 
 def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
@@ -459,6 +523,7 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
     slants, wobble, gaps = [], [], []
     for a, b in lines:
         slants.append(estimate_slant(mask[a:b]))
+        gaps.extend(_gaps(mask[a:b], slants[-1]) / unit)
         on_line = np.flatnonzero(body & (centre >= a) & (centre < b))
         if on_line.size < 4:
             continue
@@ -467,14 +532,13 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
         fit = np.polyfit(x, foot, 1)
         residual = foot - np.polyval(fit, x)
         wobble.append(np.median(np.abs(residual)) * 1.4826 / unit)
-        columns = np.flatnonzero(mask[a:b].any(axis=0))
-        step = np.diff(columns)
-        gaps.extend((step[step > 1] - 1) / unit)
 
     centres = [(a + b) / 2 for a, b in lines]
     gaps = np.array(gaps)
-    word_gaps = gaps[gaps > 0.45]
+    word_gaps = gaps[gaps > word_gap_cut(gaps)]
 
+    # Across a stroke of width w the mean distance to its edge is w / 4. Averaging over
+    # all ink is steadier than reading the width at the centre line.
     depth = ndi.distance_transform_edt(mask)
     ridge = mask & (depth == ndi.maximum_filter(depth, 3))
     widths = 2 * depth[ridge] - 1
@@ -489,7 +553,7 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
         "line_tilt_deg": tilt,
         "word_gap": float(np.median(word_gaps)) if word_gaps.size else float("nan"),
         "gap_cv": float(np.std(gaps) / np.mean(gaps)) if gaps.size > 3 else float("nan"),
-        "stroke_width": float(widths.mean() / unit),
+        "stroke_width": float(4 * depth[mask].mean() / unit),
         "stroke_width_cv": float(widths.std() / widths.mean()),
         "ink_darkness": float(np.median(darkness)),
         "ink_darkness_cv": _cv(darkness),
@@ -503,7 +567,16 @@ def _measure(mask: np.ndarray, contrast: np.ndarray, minimum: int) -> Analysis:
         warnings.append("Only one line found, so line spacing cannot be measured.")
     if features["ink_darkness"] < 0.15:
         warnings.append("The ink is faint; use a darker pen or better light.")
-    return Analysis(features, mask, lines, unit, int(letters.sum()), warnings, problems)
+    return Analysis(
+        features,
+        mask,
+        lines,
+        unit,
+        int(letters.sum()),
+        warnings,
+        problems,
+        n_word_gaps=int(word_gaps.size),
+    )
 
 
 def overlay(result: Analysis) -> Image.Image:

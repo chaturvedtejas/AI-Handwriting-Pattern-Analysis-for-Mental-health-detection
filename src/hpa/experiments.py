@@ -18,6 +18,7 @@ from .dass21 import LOWER_LIMITS
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".png"}
 PLANTED_SHEAR = 8.0
+PAGE_WORDS = 28  # every photo in the dataset copies the same sentences
 
 
 def shear(gray: np.ndarray, degrees: float) -> np.ndarray:
@@ -55,7 +56,8 @@ def _capture(path: Path, gray: np.ndarray) -> dict:
 
 def _extract_one(job: tuple[Path, int | None], degrees: float) -> dict:
     path, turn = job
-    row = {"file_name": path.name, "sha1": hashlib.sha1(path.read_bytes()).hexdigest()[:12]}
+    digest = hashlib.sha1(path.read_bytes(), usedforsecurity=False)  # only finds duplicates
+    row = {"file_name": path.name, "sha1": digest.hexdigest()[:12]}
     row |= {"readable": False, "problems": ""}
     try:
         gray = image_features.load_gray(path)
@@ -175,13 +177,13 @@ def validate_measurements(
     }
 
 
-def _count_one(job: tuple[Path, int]) -> tuple[int, bool, int]:
+def _count_one(job: tuple[Path, int]) -> tuple[int, bool, int, int]:
     path, truth = job
     try:
         result = image_features.analyse(path)
     except image_features.UnreadableImage:
-        return truth, True, 0
-    return truth, bool(result.problems), len(result.lines)
+        return truth, True, 0, 0
+    return truth, bool(result.problems), len(result.lines), result.n_word_gaps
 
 
 def validate_lines(folder: Path, annotations: pd.DataFrame, workers: int = 2) -> dict:
@@ -190,17 +192,46 @@ def validate_lines(folder: Path, annotations: pd.DataFrame, workers: int = 2) ->
     for split, part in annotations.dropna(subset=["lines"]).groupby("split"):
         jobs = [(Path(folder) / f, int(n)) for f, n in zip(part.file_name, part.lines, strict=True)]
         with ProcessPoolExecutor(workers) as pool:
-            table = pd.DataFrame(pool.map(_count_one, jobs), columns=["truth", "flagged", "found"])
+            table = pd.DataFrame(
+                pool.map(_count_one, jobs), columns=["truth", "flagged", "found", "gaps"]
+            )
         error = (table.found - table.truth).abs()
         kept = error[~table.flagged]
+        right = table[~table.flagged & (error == 0)]
+        extra = (right.gaps - (PAGE_WORDS - right.truth)).abs()
         out[split] = {
             "pages": len(table),
             "exact": int((error == 0).sum()),
             "within_one": int((error <= 1).sum()),
             "passed_quality_check": len(kept),
             "passed_and_exact": int((kept == 0).sum()),
+            "word_gaps_median_error": float(extra.median()),
+            "word_gaps_within_three": float((extra <= 3).mean()),
         }
     return out
+
+
+def _looks_sideways(path: Path) -> bool:
+    try:
+        return image_features.is_sideways(*image_features._contrast(image_features.load_gray(path)))
+    except image_features.UnreadableImage:
+        return False
+
+
+def validate_direction(folder: Path, annotations: pd.DataFrame, workers: int = 2) -> dict:
+    """Compare the sideways detector with directions checked by eye."""
+    known = annotations.dropna(subset=["turn"])
+    with ProcessPoolExecutor(workers) as pool:
+        said = np.array(
+            list(pool.map(_looks_sideways, [Path(folder) / f for f in known.file_name]))
+        )
+    truth = (known.turn % 180 == 90).to_numpy()
+    return {
+        "sideways": int(truth.sum()),
+        "found": int((said & truth).sum()),
+        "others": int((~truth).sum()),
+        "false_alarms": int((said & ~truth).sum()),
+    }
 
 
 def _run(job: tuple) -> dict:
