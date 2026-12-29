@@ -15,6 +15,9 @@ the most useful thing here.
 
 ## Try the app
 
+**[Open the live app](https://handwritingpatternanalysis.streamlit.app/)**. If it is asleep, wake it with the button and wait
+a moment.
+
 1. Write on the screen, use a photo, or look at an example.
 2. Read what your writing looks like: its lean, its lines, its letter sizes and its gaps.
 3. That is all. Uploads and answers are not saved.
